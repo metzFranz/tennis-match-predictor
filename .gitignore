@@ -1,0 +1,21 @@
+# --- Data (regenerable: raw is downloaded, processed is built by the notebooks) ---
+data/raw/
+data/processed/
+
+# --- Trained models (regenerable, can be large) ---
+models/*
+!models/.gitkeep
+
+# --- Python ---
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# --- Jupyter ---
+.ipynb_checkpoints/
+
+# --- OS / editor ---
+.DS_Store
+.Rhistory
+.vscode/
