@@ -85,6 +85,41 @@ Ape Index and Explosiveness are features personally implemented by me, further d
 - [ ] **Introducing H2H:** Adding a H2H could also be a useful feature, keeping in mind that more recent head-to-heads and matches in similar conditions/surfaces/tournaments should be more indicative.
 ---
 
+## Project Structure
+
+```
+TennisProject/
+├── data/
+│   ├── raw/            # Jeff Sackmann ATP CSVs (not versioned, see How to Run)
+│   ├── external/       # custom-curated wingspan & weight datasets
+│   └── processed/      # df_clean.parquet, built by 01_data_cleaning (not versioned)
+├── notebooks/          # exploration & storytelling, run in numeric order
+│   ├── 00_sandbox_test..ipynb      # first models: Decision Tree vs Random Forest vs baseline
+│   └── 01_data_cleaning.ipynb      # raw CSVs -> clean match-level dataset
+├── src/                # reusable logic imported by the notebooks
+│   ├── config.py       # paths and constants (split date, cleaning rules)
+│   ├── cleaning.py     # match date estimation, unranked rule, match-stat percentages
+│   ├── features.py     # winner/loser -> p1/p2, 50/50 swap, delta features
+│   ├── evaluation.py   # ranking baseline, feature importance
+│   └── predict.py      # predictions for future / hypothetical matchups
+├── models/             # trained models (not versioned)
+└── requirements.txt
+```
+
+**Missing values policy:** fixed rules (e.g. unranked players → rank 3000 + `unranked` flag) are applied in `01_data_cleaning`; statistic-based imputation (median) lives inside the training `Pipeline`, fitted on the training set only, to avoid leakage.
+
+---
+
+## How to Run
+
+```bash
+pip install -r requirements.txt
+# download the 2023-2026 ATP match CSVs from github.com/JeffSackmann/tennis_atp into data/raw/
+# then run, in order: notebooks/01_data_cleaning.ipynb -> notebooks/00_sandbox_test..ipynb
+```
+
+---
+
 ## Tech Stack
 
 * **Raw Data Source:** [Jeff Sackmann / Tennis Data](https://github.com/JeffSackmann/tennis_atp)
