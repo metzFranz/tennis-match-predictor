@@ -45,6 +45,24 @@ So initially the split was done manually in this way:
 * **Training Set:** Match data from **2023 to 2025**
 * **Validation Set:** Match data from **2026** (Out-of-sample temporal evaluation, with last Tournaments being ATP Bruxelles and ATP Basil).
 
+### 3. Time-Series Cross Validation (Expanding Window)
+A single split gives **one** number: there is no way to tell whether a +0.5% comes from a better feature or from the luck of that season. The evaluation was therefore moved to a cross validation adapted to time series (`time_series_cv` in `src/evaluation.py`, used in `00b_sandbox_cross_validation`):
+
+* **2026 is held out as the final test set:** it is never used to choose features or parameters, and it will be evaluated **once**, with the final model. Otherwise it would stop being an honest estimate of the real accuracy.
+* **Cross validation on 2023–2025** with an *expanding window*: each fold trains on everything before a date and validates on the following 6 months.
+
+| Fold | Train | Validation | Train / Val matches |
+| :--- | :--- | :--- | :--- |
+| 1 | 2023 | 2024 H1 | 2614 / 1469 |
+| 2 | 2023 → 2024 H1 | 2024 H2 | 4083 / 1140 |
+| 3 | 2023 → 2024 | 2025 H1 | 5223 / 1489 |
+| 4 | 2023 → 2025 H1 | 2025 H2 | 6712 / 975 |
+
+* **Split on `tourney_date`** (the tournament start date, equal for every match of the event), so a tournament is never cut in two. Example: Wimbledon 2025 started on 30 June, so all of it falls in 2025 H1 — which is why 2025 H2 is the smallest fold.
+* **Inside every fold** the same pipeline as before: split raw matches → 50/50 swap → delta features → fresh copy of the model (`clone`) → fit (the median imputer learns from that fold's train only) → metrics.
+* `sklearn`'s `TimeSeriesSplit` was not used: it cuts by row count, not by date, and knows nothing about the 50/50 swap.
+* Results are summarised with a **weighted mean** (by validation size) and the **standard deviation** across folds, which is used as the noise level when comparing feature sets.
+
 ---
 
 ## Lessons Learned & Data Leakage Post-Mortem
@@ -70,16 +88,36 @@ Evaluated on the **2026 Out-of-Sample Validation Set**:
 | **Simple Ranking Rule (Baseline)** | **63.97%** | Always predicts higher-ranked player (`delta_log_rank < 0`) |
 | **Decision Tree (max_depth=6)** | **62.31%** | Leak-free baseline model (currently underfitting) |
 | **Random Forest Classifier** | **62.36%** | Ensemble model without hyperparameter tuning |
+| **XGBoost (max_depth=3)** | **64.46%** | Gradient boosting, conservative default-area parameters |
 
 > **Current Status:** With all leakage paths closed, performance reflects a clean ~62%. Currently, `delta_log_rank` dominates model feature importance (~78%), masking lower-level physical metrics (BMI, Ape Index, Explosiveness).
 Ape Index and Explosiveness are features personally implemented by me, further detail about how they are computed later in the document.
+
+### Time-Series Cross Validation (2023–2025, 4 folds)
+XGBoost (`max_depth=3`) with the base features (`delta_log_rank`, `delta_ht`, `delta_ape_index`, `delta_bmi`, `delta_age`, `best_of`):
+
+| Fold | Validation | XGBoost Acc. | Log Loss | Ranking Baseline | Model − Baseline |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| 1 | 2024 H1 | 63.04% | 0.631 | 65.35% | −2.31 |
+| 2 | 2024 H2 | 61.32% | 0.645 | 61.93% | −0.61 |
+| 3 | 2025 H1 | 64.20% | 0.638 | 65.48% | −1.28 |
+| 4 | 2025 H2 | 64.41% | 0.625 | 63.79% | +0.62 |
+| **Weighted mean** | | **63.26% (± 1.42)** | | **64.32%** | **−1.06** |
+
+> **Diagnosis:** the model beats the ranking baseline in only 1 fold out of 4. The +0.5% over the baseline on 2026 (single split) is within the noise of a single season (≈ ±1%). Honest conclusion: with the current features the model is roughly equivalent to "the higher-ranked player wins". The physical features add little on top of the ranking, which is the goal of the upcoming feature engineering.
+
 ---
 
 ## Roadmap & Next Steps
 
 - [ ] **Categorical Encoding:** Incorporate match surfaces (`surface`: Clay, Hard, Grass) via One-Hot Encoding (`pd.get_dummies`).
-- [ ] **Data Imputation:** Handle missing values in player biomechanical metrics efficiently.
-- [ ] **Advanced Estimators (XGBoost / Gradient Boosting):** Upgrade from Random Forest to sequential boosting models to capture non-linear relationships.
+- [x] **Data Imputation:** Median imputation inside the training `Pipeline`, fitted on the training set only.
+- [x] **Advanced Estimators (XGBoost / Gradient Boosting):** Upgrade from Random Forest to sequential boosting models to capture non-linear relationships.
+- [x] **Time-Series Cross Validation:** Expanding-window CV on 2023–2025, 2026 held out as final test set.
+- [ ] **Validation Curve:** Train vs validation score as model complexity (`max_depth`) grows, to find where underfitting ends and overfitting begins.
+- [ ] **Feature Ablation:** Add / remove one feature at a time and compare the CV log loss fold by fold.
+- [ ] **2026 `tourney_date` Inconsistency:** In 2026 data `tourney_date` varies match by match (e.g. Wimbledon 29/06 → 12/07) instead of being the tournament start date. To be fixed in `01_data_cleaning` before the final test.
+- [ ] **More Seasons:** Extend the dataset to older seasons (e.g. 2021–2022) for larger training sets and more CV folds.
 - [ ] **Dynamic Rating Engine:** Implement a custom surface-specific Elo Rating system to outpace ATP ranking latency.
 - [ ] **Calculating Recent Form:** This implies recent win streaks, calculating also components such as "tiredness" and "ability to recover" (strictly related to the age of the player).
 - [ ] **Introducing H2H:** Adding a H2H could also be a useful feature, keeping in mind that more recent head-to-heads and matches in similar conditions/surfaces/tournaments should be more indicative.
@@ -94,13 +132,14 @@ TennisProject/
 │   ├── external/       # custom-curated wingspan & weight datasets
 │   └── processed/      # df_clean.parquet, built by 01_data_cleaning (not versioned)
 ├── notebooks/          # exploration & storytelling, run in numeric order
-│   ├── 00_sandbox_test..ipynb      # first models: Decision Tree vs Random Forest vs baseline
+│   ├── 00_sandbox_test..ipynb      # first models: Decision Tree vs Random Forest vs XGBoost vs baseline
+│   ├── 00b_sandbox_cross_validation.ipynb  # time-series CV, feature ablation
 │   └── 01_data_cleaning.ipynb      # raw CSVs -> clean match-level dataset
 ├── src/                # reusable logic imported by the notebooks
 │   ├── config.py       # paths and constants (split date, cleaning rules)
 │   ├── cleaning.py     # match date estimation, unranked rule, match-stat percentages
 │   ├── features.py     # winner/loser -> p1/p2, 50/50 swap, delta features
-│   ├── evaluation.py   # ranking baseline, feature importance
+│   ├── evaluation.py   # ranking baseline, feature importance, time-series cross validation
 │   └── predict.py      # predictions for future / hypothetical matchups
 ├── models/             # trained models (not versioned)
 └── requirements.txt
@@ -116,6 +155,7 @@ TennisProject/
 pip install -r requirements.txt
 # download the 2023-2026 ATP match CSVs from github.com/JeffSackmann/tennis_atp into data/raw/
 # then run, in order: notebooks/01_data_cleaning.ipynb -> notebooks/00_sandbox_test..ipynb
+#                     -> notebooks/00b_sandbox_cross_validation.ipynb
 ```
 
 ---
@@ -125,6 +165,6 @@ pip install -r requirements.txt
 * **Raw Data Source:** [Jeff Sackmann / Tennis Data](https://github.com/JeffSackmann/tennis_atp)
 * **Language:** Python 3.14
 * **Data Processing:** `pandas`, `numpy`
-* **Machine Learning:** `scikit-learn` (DecisionTree, RandomForest)
+* **Machine Learning:** `scikit-learn` (DecisionTree, RandomForest, Pipeline), `xgboost`
 * **Visualization:** `matplotlib`
 * **Storage Format:** Apache Parquet
