@@ -104,7 +104,21 @@ XGBoost (`max_depth=3`) with the base features (`delta_log_rank`, `delta_ht`, `d
 | 4 | 2025 H2 | 64.41% | 0.625 | 63.79% | +0.62 |
 | **Weighted mean** | | **63.26% (± 1.42)** | | **64.32%** | **−1.06** |
 
-> **Diagnosis:** the model beats the ranking baseline in only 1 fold out of 4. The +0.5% over the baseline on 2026 (single split) is within the noise of a single season (≈ ±1%). Honest conclusion: with the current features the model is roughly equivalent to "the higher-ranked player wins". The physical features add little on top of the ranking, which is the goal of the upcoming feature engineering.
+### Validation Curve (Model Complexity)
+Same CV, XGBoost with growing `max_depth`, mean over the 4 folds. Train = data the model has already seen (optimistic), validation = unseen data (honest). For log loss, **lower = better**.
+
+| max_depth | Train Log Loss | Val Log Loss | Train − Val Gap | Val Accuracy |
+| :--- | :--- | :--- | :--- | :--- |
+| 1 | 0.622 | **0.632** | 0.009 | 63.4% |
+| 2 | 0.611 | **0.632** | 0.022 | **63.8%** |
+| 3 | 0.592 | 0.635 | 0.043 | 63.2% |
+| 4 | 0.563 | 0.638 | 0.075 | 62.8% |
+
+> **Diagnosis:** the train loss keeps improving with depth while the validation loss gets worse from depth 2 on: deeper trees memorise the training matches (**overfitting**). Depth 1 and 2 are tied on log loss (0.0005 apart, pure noise); `max_depth=2` is kept for the next experiments, since it allows simple two-feature interactions (useful once the surface is added). The signal is almost entirely in the ranking, a simple rule that does not need deep trees. The curve will be recomputed after feature engineering.
+>
+> **Why log loss to decide:** accuracy only checks which side of 50% a prediction falls on, so a confident 95% mistake counts like a 51% one, and a few borderline matches can move it by tenths of a point (here it suggests depth 2 is better by 0.4 points, which is within noise). Accuracy is kept to *communicate* results, log loss to *choose*.
+
+> **Diagnosis (base features):** the model beats the ranking baseline in only 1 fold out of 4. The +0.5% over the baseline on 2026 (single split) is within the noise of a single season (≈ ±1%). Honest conclusion: with the current features the model is roughly equivalent to "the higher-ranked player wins". The physical features add little on top of the ranking, which is the goal of the upcoming feature engineering.
 
 ---
 
@@ -114,7 +128,7 @@ XGBoost (`max_depth=3`) with the base features (`delta_log_rank`, `delta_ht`, `d
 - [x] **Data Imputation:** Median imputation inside the training `Pipeline`, fitted on the training set only.
 - [x] **Advanced Estimators (XGBoost / Gradient Boosting):** Upgrade from Random Forest to sequential boosting models to capture non-linear relationships.
 - [x] **Time-Series Cross Validation:** Expanding-window CV on 2023–2025, 2026 held out as final test set.
-- [ ] **Validation Curve:** Train vs validation score as model complexity (`max_depth`) grows, to find where underfitting ends and overfitting begins.
+- [x] **Validation Curve:** Train vs validation score as model complexity (`max_depth`) grows → best at depth 1–2. To be recomputed after feature engineering.
 - [ ] **Feature Ablation:** Add / remove one feature at a time and compare the CV log loss fold by fold.
 - [ ] **2026 `tourney_date` Inconsistency:** In 2026 data `tourney_date` varies match by match (e.g. Wimbledon 29/06 → 12/07) instead of being the tournament start date. To be fixed in `01_data_cleaning` before the final test.
 - [ ] **More Seasons:** Extend the dataset to older seasons (e.g. 2021–2022) for larger training sets and more CV folds.

@@ -31,7 +31,8 @@ def time_series_cv(model, df, features, folds, date_col="tourney_date"):
 
     Returns
     -------
-    DataFrame with one row per fold: sizes, accuracy, log loss, ranking-baseline accuracy.
+    DataFrame with one row per fold: sizes, accuracy and log loss on train AND validation
+    (train vs val -> overfitting check), ranking-baseline accuracy on validation.
     """
     results = []   # one dict per fold
 
@@ -50,18 +51,23 @@ def time_series_cv(model, df, features, folds, date_col="tourney_date"):
         # 4. Fit: the imputer inside the Pipeline learns the median from THIS fold's train only
         fold_model.fit(train[features], train.target)
 
-        # 5. Metrics on the validation chunk
-        acc      = accuracy_score(val.target, fold_model.predict(val[features]))
-        ll       = log_loss(val.target, fold_model.predict_proba(val[features])[:, 1])
-        base_acc = accuracy_score(val.target, ranking_baseline(val))
+        # 5. Metrics on train (data the model has already seen -> optimistic)
+        #    and on validation (unseen data -> honest estimate)
+        acc_train = accuracy_score(train.target, fold_model.predict(train[features]))
+        acc_val   = accuracy_score(val.target, fold_model.predict(val[features]))
+        ll_tr     = log_loss(train.target, fold_model.predict_proba(train[features])[:, 1])
+        ll_val    = log_loss(val.target, fold_model.predict_proba(val[features])[:, 1])
+        base_acc  = accuracy_score(val.target, ranking_baseline(val))
 
         # 6. Store the fold's results (sizes in real matches, not doubled rows)
         results.append({
             "fold": fold_num,
             "train_matches": len(train_raw),
             "val_matches": len(val_raw),
-            "accuracy": acc,
-            "log_loss": ll,
+            "acc_train": acc_train,
+            "acc_val": acc_val,
+            "log_loss_train": ll_tr,
+            "log_loss_val": ll_val,
             "baseline_acc": base_acc,
         })
 
