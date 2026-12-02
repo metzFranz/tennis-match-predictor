@@ -156,22 +156,43 @@ XGBoost `max_depth=2`, same 4 folds. Each variant changes **only the feature lis
 > * `delta_ht` is the only one with a weak, fairly consistent signal (removing it hurts in 3 folds out of 4); `delta_bmi` looks like noise (removing it helps in 3 folds out of 4).
 > * **Next features must bring information the ranking does not have:** surface, recent form, Elo (more reactive than a 12-month ranking), H2H.
 
+### Time-Decay Sample Weights
+Hypothesis: recent matches should teach the model more than old ones. Each training match gets a weight that halves every *half-life* days, counted from the end of each fold's training period (`half_life_days` in `time_series_cv`, both swapped copies of a match get the same weight). XGBoost `max_depth=2`, base features, same 4 folds, compared with *no decay*:
+
+| Half-life | Val Log Loss | Δ Log Loss | Δ Accuracy | Folds Better |
+| :--- | :--- | :--- | :--- | :--- |
+| **No decay** | **0.6322** | — | — | — |
+| 2 years | 0.6325 | +0.0003 | −0.17% | 2/4 |
+| 1 year | 0.6335 | +0.0013 | −0.11% | 1/4 |
+| 6 months | 0.6346 | +0.0024 | −0.39% | 1/4 |
+
+> **Diagnosis:** hypothesis not confirmed with the current data — the stronger the decay, the worse the model. With only 3 seasons, down-weighting old matches mostly reduces the effective amount of data, and the main pattern ("better ranking wins more") is stable over time. In the later folds (more training data) a mild 2-year decay is neutral or marginally better, so it will be re-tested once older seasons are added.
+
 ---
 
 ## Roadmap & Next Steps
 
-- [ ] **Categorical Encoding:** Incorporate match surfaces (`surface`: Clay, Hard, Grass) via One-Hot Encoding (`pd.get_dummies`).
+**Done**
 - [x] **Data Imputation:** Median imputation inside the training `Pipeline`, fitted on the training set only.
 - [x] **Advanced Estimators (XGBoost / Gradient Boosting):** Upgrade from Random Forest to sequential boosting models to capture non-linear relationships.
 - [x] **Time-Series Cross Validation:** Expanding-window CV on 2023–2025, 2026 held out as final test set.
 - [x] **Validation Curve:** Train vs validation score as model complexity (`max_depth`) grows → best at depth 1–2. To be recomputed after feature engineering.
 - [x] **Learning Curve:** Train vs validation as the training window grows → small, shrinking gains; ceiling ≈ 65% with the current features.
 - [x] **Feature Ablation:** Add / remove one feature at a time and compare the CV log loss fold by fold → ranking dominates, physical features add nothing on top of it. To be repeated after feature engineering.
-- [ ] **2026 `tourney_date` Inconsistency:** In 2026 data `tourney_date` varies match by match (e.g. Wimbledon 29/06 → 12/07) instead of being the tournament start date. To be fixed in `01_data_cleaning` before the final test.
-- [ ] **More Seasons:** Download older seasons (e.g. 2019–2022), first as **history** for Elo / recent form / H2H; then re-run the learning curve to decide whether to use them as training rows too.
-- [ ] **Dynamic Rating Engine:** Implement a custom surface-specific Elo Rating system to outpace ATP ranking latency.
-- [ ] **Calculating Recent Form:** This implies recent win streaks, calculating also components such as "tiredness" and "ability to recover" (strictly related to the age of the player).
-- [ ] **Introducing H2H:** Adding a H2H could also be a useful feature, keeping in mind that more recent head-to-heads and matches in similar conditions/surfaces/tournaments should be more indicative.
+- [x] **Time-Decay Sample Weights:** Recent matches weighted more during training → no gain with 3 seasons; to be re-tested with older seasons.
+
+**Feature engineering, in priority order** (every feature must bring information the ranking does not have; all history-based features use only matches played *before* the current one, ordered by round inside a tournament since `tourney_date` is the same for the whole event)
+1. [ ] **Surface:** Clay / Hard / Grass via One-Hot Encoding — also the base for surface-specific Elo and H2H.
+2. [ ] **More Seasons as History:** Download older seasons (e.g. 2019–2022) so that Elo, recent form and H2H have a past to start from; then re-run the learning curve to decide whether to use them as training rows too.
+3. [ ] **Dynamic Rating Engine:** Custom Elo rating (overall, then surface-specific), more reactive than the 12-month ATP ranking.
+4. [ ] **Recent Form & Fatigue (with time decay):** recent win rate, minutes / sets played in the last 7–14 days (including the previous round of the same event), days since the last match (rust, comebacks from injury), "ability to recover" related to age.
+5. [ ] **Serve / Return Stats (with time decay):** rolling averages of the in-match percentages already computed in `src/cleaning.py` (1st serve in / won, return points won, break points saved / converted) over *previous* matches only.
+6. [ ] **Weaker / rarer signals:** H2H (more weight to recent matches and similar conditions), left-handed vs right-handed, entry type (qualifier / wildcard / lucky loser), ranking trend over the last 3–6 months, home advantage (player country vs tournament country).
+7. [ ] **Time-Decay Weights, again:** once older seasons are in the training set.
+
+**Before the final test**
+- [ ] **2026 `tourney_date` Inconsistency:** In 2026 data `tourney_date` varies match by match (e.g. Wimbledon 29/06 → 12/07) instead of being the tournament start date. To be fixed in `01_data_cleaning`.
+- [ ] **Final Evaluation on 2026:** once, with the final feature set and parameters.
 ---
 
 ## Project Structure
@@ -184,13 +205,13 @@ TennisProject/
 │   └── processed/      # df_clean.parquet, built by 01_data_cleaning (not versioned)
 ├── notebooks/          # exploration & storytelling, run in numeric order
 │   ├── 00_sandbox_test..ipynb      # first models: Decision Tree vs Random Forest vs XGBoost vs baseline
-│   ├── 00b_sandbox_cross_validation.ipynb  # time-series CV, validation & learning curves, feature ablation
+│   ├── 00b_sandbox_cross_validation.ipynb  # time-series CV, validation & learning curves, feature ablation, time-decay weights
 │   └── 01_data_cleaning.ipynb      # raw CSVs -> clean match-level dataset
 ├── src/                # reusable logic imported by the notebooks
 │   ├── config.py       # paths and constants (split date, cleaning rules)
 │   ├── cleaning.py     # match date estimation, unranked rule, match-stat percentages
 │   ├── features.py     # winner/loser -> p1/p2, 50/50 swap, delta features
-│   ├── evaluation.py   # ranking baseline, feature importance, time-series cross validation
+│   ├── evaluation.py   # ranking baseline, feature importance, time-series CV (+ time-decay weights), paired comparison
 │   └── predict.py      # predictions for future / hypothetical matchups
 ├── models/             # trained models (not versioned)
 └── requirements.txt
