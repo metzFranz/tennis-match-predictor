@@ -104,6 +104,8 @@ XGBoost (`max_depth=3`) with the base features (`delta_log_rank`, `delta_ht`, `d
 | 4 | 2025 H2 | 64.41% | 0.625 | 63.79% | +0.62 |
 | **Weighted mean** | | **63.26% (± 1.42)** | | **64.32%** | **−1.06** |
 
+> **Diagnosis (base features):** the model beats the ranking baseline in only 1 fold out of 4. The +0.5% over the baseline on 2026 (single split) is within the noise of a single season (≈ ±1%). Honest conclusion: with the current features the model is roughly equivalent to "the higher-ranked player wins". The physical features add little on top of the ranking, which is the goal of the upcoming feature engineering.
+
 ### Validation Curve (Model Complexity)
 Same CV, XGBoost with growing `max_depth`, mean over the 4 folds. Train = data the model has already seen (optimistic), validation = unseen data (honest). For log loss, **lower = better**.
 
@@ -118,7 +120,41 @@ Same CV, XGBoost with growing `max_depth`, mean over the 4 folds. Train = data t
 >
 > **Why log loss to decide:** accuracy only checks which side of 50% a prediction falls on, so a confident 95% mistake counts like a 51% one, and a few borderline matches can move it by tenths of a point (here it suggests depth 2 is better by 0.4 points, which is within noise). Accuracy is kept to *communicate* results, log loss to *choose*.
 
-> **Diagnosis (base features):** the model beats the ranking baseline in only 1 fold out of 4. The +0.5% over the baseline on 2026 (single split) is within the noise of a single season (≈ ±1%). Honest conclusion: with the current features the model is roughly equivalent to "the higher-ranked player wins". The physical features add little on top of the ranking, which is the goal of the upcoming feature engineering.
+### Learning Curve (How Much Data?)
+XGBoost `max_depth=2`, validation fixed on **all of 2025**, training window growing **backwards in time** (the question is whether older seasons would help):
+
+| Train Window | Train Matches | Train Log Loss | Val Log Loss | Train Acc. | Val Acc. |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| 2024 H2 (6 months) | 1140 | 0.593 | 0.644 | 69.0% | 62.6% |
+| 2024 (12 months) | 2609 | 0.605 | 0.635 | 66.1% | 63.4% |
+| 2023 H2 → 2024 (18 months) | 3732 | 0.612 | 0.635 | 65.7% | 63.7% |
+| 2023 → 2024 (24 months) | 5223 | 0.614 | **0.631** | 65.4% | **64.3%** |
+
+> **Diagnosis:** both metrics improve with more data, but the log loss says the gain is shrinking: the first doubling (6 → 12 months) is worth −0.009, the second (12 → 24) only −0.003. Train and validation are converging towards a **ceiling of ≈ 65% accuracy with the current features**, so more seasons could give at most about +1 point. The limit is the information in the features, not the amount of data.
+>
+> **Decision:** older seasons are still worth downloading, mainly as **history** to compute Elo, recent form and H2H (an Elo started in January 2023 is meaningless for months). Whether to also use them as training rows will be decided by re-running this curve after feature engineering, on the same 4 validation folds.
+
+### Feature Ablation
+XGBoost `max_depth=2`, same 4 folds. Each variant changes **only the feature list**; for every fold the variant is compared with `base` on the same matches (*variant − base*), so the difficulty of each period cancels out. `folds_better` = in how many folds the variant beats `base` (4/4 or 0/4 = consistent signal, 2/4 = noise). For a `base − X` row, getting **worse** means X **is useful**.
+
+| Variant | Val Log Loss | Δ Log Loss vs base | Δ Accuracy | Folds Better |
+| :--- | :--- | :--- | :--- | :--- |
+| rank_only (`delta_log_rank`, `best_of`) | 0.6313 | −0.0009 | +0.27% | 2/4 |
+| base − delta_bmi | 0.6313 | −0.0009 | +0.13% | 3/4 |
+| base + delta_unranked | 0.6319 | −0.0003 | −0.21% | 2/4 |
+| base − delta_ape_index | 0.6320 | −0.0002 | −0.10% | 2/4 |
+| **base** | **0.6322** | — | — | — |
+| base − delta_age | 0.6324 | +0.0002 | −0.10% | 1/4 |
+| base + delta_log_rank_points | 0.6324 | +0.0002 | −0.10% | 2/4 |
+| base − best_of | 0.6326 | +0.0004 | +0.03% | 1/4 |
+| base − delta_ht | 0.6338 | +0.0016 | −0.28% | 1/4 |
+| base − delta_log_rank | 0.6817 | **+0.0495** | **−6.48%** | 0/4 |
+
+> **Diagnosis:**
+> * **The ranking carries almost all the signal:** removing `delta_log_rank` costs 6.5 accuracy points in every fold; every other feature moves the log loss by ~0.001, about 50 times less.
+> * **Physical features and age add nothing on top of the ranking today:** `rank_only` is tied with `base`. This does not make them meaningless — the ranking already contains their effect (a tall player with a big serve has climbed the ranking *because* of that serve).
+> * `delta_ht` is the only one with a weak, fairly consistent signal (removing it hurts in 3 folds out of 4); `delta_bmi` looks like noise (removing it helps in 3 folds out of 4).
+> * **Next features must bring information the ranking does not have:** surface, recent form, Elo (more reactive than a 12-month ranking), H2H.
 
 ---
 
@@ -129,9 +165,10 @@ Same CV, XGBoost with growing `max_depth`, mean over the 4 folds. Train = data t
 - [x] **Advanced Estimators (XGBoost / Gradient Boosting):** Upgrade from Random Forest to sequential boosting models to capture non-linear relationships.
 - [x] **Time-Series Cross Validation:** Expanding-window CV on 2023–2025, 2026 held out as final test set.
 - [x] **Validation Curve:** Train vs validation score as model complexity (`max_depth`) grows → best at depth 1–2. To be recomputed after feature engineering.
-- [ ] **Feature Ablation:** Add / remove one feature at a time and compare the CV log loss fold by fold.
+- [x] **Learning Curve:** Train vs validation as the training window grows → small, shrinking gains; ceiling ≈ 65% with the current features.
+- [x] **Feature Ablation:** Add / remove one feature at a time and compare the CV log loss fold by fold → ranking dominates, physical features add nothing on top of it. To be repeated after feature engineering.
 - [ ] **2026 `tourney_date` Inconsistency:** In 2026 data `tourney_date` varies match by match (e.g. Wimbledon 29/06 → 12/07) instead of being the tournament start date. To be fixed in `01_data_cleaning` before the final test.
-- [ ] **More Seasons:** Extend the dataset to older seasons (e.g. 2021–2022) for larger training sets and more CV folds.
+- [ ] **More Seasons:** Download older seasons (e.g. 2019–2022), first as **history** for Elo / recent form / H2H; then re-run the learning curve to decide whether to use them as training rows too.
 - [ ] **Dynamic Rating Engine:** Implement a custom surface-specific Elo Rating system to outpace ATP ranking latency.
 - [ ] **Calculating Recent Form:** This implies recent win streaks, calculating also components such as "tiredness" and "ability to recover" (strictly related to the age of the player).
 - [ ] **Introducing H2H:** Adding a H2H could also be a useful feature, keeping in mind that more recent head-to-heads and matches in similar conditions/surfaces/tournaments should be more indicative.
@@ -147,7 +184,7 @@ TennisProject/
 │   └── processed/      # df_clean.parquet, built by 01_data_cleaning (not versioned)
 ├── notebooks/          # exploration & storytelling, run in numeric order
 │   ├── 00_sandbox_test..ipynb      # first models: Decision Tree vs Random Forest vs XGBoost vs baseline
-│   ├── 00b_sandbox_cross_validation.ipynb  # time-series CV, feature ablation
+│   ├── 00b_sandbox_cross_validation.ipynb  # time-series CV, validation & learning curves, feature ablation
 │   └── 01_data_cleaning.ipynb      # raw CSVs -> clean match-level dataset
 ├── src/                # reusable logic imported by the notebooks
 │   ├── config.py       # paths and constants (split date, cleaning rules)
